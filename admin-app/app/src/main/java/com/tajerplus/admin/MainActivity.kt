@@ -59,6 +59,7 @@ private object Api {
     } catch (_: Exception) { fallback }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun AdminApp() {
     var token by remember { mutableStateOf("") }
@@ -120,7 +121,7 @@ private fun AdminApp() {
                         LazyColumn(Modifier.weight(1f)) {
                             items(users) { u ->
                                 val id = u.optString("id")
-                                Card(Modifier.fillMaxWidth().padding(vertical = 3.dp), onClick = { selectedUser = id }) {
+                                Card(onClick = { selectedUser = id }, modifier = Modifier.fillMaxWidth().padding(vertical = 3.dp)) {
                                     Column(Modifier.padding(10.dp)) { Text(u.optString("email", "بدون بريد")); Text(if (selectedUser == id) "محدد" else "اضغط للاختيار", style = MaterialTheme.typography.bodySmall) }
                                 }
                             }
