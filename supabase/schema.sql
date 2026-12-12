@@ -141,3 +141,39 @@ using (active = true);
 -- Super-admin access is intentionally NOT granted by a client-editable profile field.
 -- Set app_metadata.role = 'super_admin' only from a trusted server using the Supabase service role.
 -- Keep service_role secret off-device. Admin policies/API will be added in the secure admin phase.
+
+
+-- Subscription management (admin writes are performed only by the Edge Function).
+create table if not exists public.subscription_plans (
+  code text primary key,
+  name_ar text not null,
+  name_en text not null,
+  duration_days integer not null check (duration_days > 0),
+  price numeric(12,2) not null default 0 check (price >= 0),
+  active boolean not null default true,
+  created_at timestamptz not null default now()
+);
+
+create table if not exists public.subscriptions (
+  id uuid primary key default gen_random_uuid(),
+  user_id uuid not null references auth.users(id) on delete cascade,
+  plan_code text not null references public.subscription_plans(code),
+  status text not null default 'active' check (status in ('active','expired','cancelled')),
+  starts_at timestamptz not null default now(),
+  ends_at timestamptz not null,
+  note text,
+  created_by uuid references auth.users(id),
+  created_at timestamptz not null default now()
+);
+create index if not exists idx_subscriptions_user_end on public.subscriptions(user_id, ends_at desc);
+alter table public.subscription_plans enable row level security;
+alter table public.subscriptions enable row level security;
+drop policy if exists "active plans readable" on public.subscription_plans;
+create policy "active plans readable" on public.subscription_plans for select to anon, authenticated using (active = true);
+drop policy if exists "users read own subscriptions" on public.subscriptions;
+create policy "users read own subscriptions" on public.subscriptions for select to authenticated using (user_id = auth.uid());
+-- No client INSERT/UPDATE/DELETE policies by design. The Edge Function uses service role
+-- only after validating app_metadata.role = 'super_admin'.
+insert into public.subscription_plans(code,name_ar,name_en,duration_days,price)
+values ('free','مجاني','Free',30,0),('monthly','شهري','Monthly',30,99),('quarterly','ربع سنوي','Quarterly',90,249),('yearly','سنوي','Yearly',365,899)
+on conflict (code) do nothing;

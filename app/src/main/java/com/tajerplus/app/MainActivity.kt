@@ -3,6 +3,9 @@ package com.tajerplus.app
 import android.app.Activity
 import android.graphics.Paint
 import android.graphics.pdf.PdfDocument
+import android.text.StaticLayout
+import android.text.Layout
+import android.text.TextPaint
 import android.content.Intent
 import android.net.Uri
 import android.provider.OpenableColumns
@@ -35,6 +38,9 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.Image
@@ -229,7 +235,7 @@ private class LocalStore(context:Context) {
                 NavigationBarItem(selected=page==label,onClick={open(label)},icon={Icon(icon,null)},label={Text(shown,fontSize=10.sp)})
             }
         }}){ padding ->
-            AnimatedContent(page,Modifier.padding(padding),transitionSpec={ (fadeIn()+slideInHorizontally{it/10}) togetherWith (fadeOut()+slideOutHorizontally{-it/10}) },label="pages"){ target ->
+            AnimatedContent(page,Modifier.padding(padding),transitionSpec={ (fadeIn(tween(220))+slideInHorizontally(tween(300)){it/12}+scaleIn(initialScale=0.985f,animationSpec=tween(300))) togetherWith (fadeOut(tween(160))+slideOutHorizontally(tween(240)){-it/14}+scaleOut(targetScale=0.99f,animationSpec=tween(240))) },label="pages"){ target ->
                 when(target){
                     "الرئيسية"->Dashboard(store,refresh){open(it)}
                     "المزيد"->MoreScreen{open(it)}
@@ -356,40 +362,61 @@ private fun adjustStock(store:LocalStore,sale:JSONObject,direction:Int):Boolean{
 
 private fun createInvoicePdf(context: Context, sale: JSONObject) {
     try {
+        val width = 480
+        val height = 760
         val pdf = PdfDocument()
-        val pageInfo = PdfDocument.PageInfo.Builder(420, 650, 1).create()
-        val page = pdf.startPage(pageInfo)
-        val canvas = page.canvas
-        val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply { textSize = 15f; color = android.graphics.Color.BLACK }
-        val bold = Paint(Paint.ANTI_ALIAS_FLAG).apply { textSize = 21f; typeface = android.graphics.Typeface.create("sans-serif", android.graphics.Typeface.BOLD); color = android.graphics.Color.rgb(20,43,74) }
-        var y = 42f
-        canvas.drawText("TAJER PLUS | تاجر بلس", 24f, y, bold); y += 32f
-        canvas.drawText("INVOICE / فاتورة بيع", 24f, y, paint); y += 28f
-        canvas.drawText("Invoice: ${sale.optString("رقم الفاتورة")}", 24f, y, paint); y += 24f
-        canvas.drawText("Date: ${SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.US).format(Date())}", 24f, y, paint); y += 30f
-        canvas.drawLine(20f,y,400f,y,paint); y += 25f
-        val product = sale.optString("اسم المنتج", "-")
-        canvas.drawText("Product: ${product.take(30)}", 24f, y, paint); y += 25f
-        canvas.drawText("Customer: ${sale.optString("اسم العميل", "-").take(30)}", 24f, y, paint); y += 25f
-        canvas.drawText("Quantity: ${sale.optString("الكمية")}", 24f, y, paint); y += 25f
-        canvas.drawText("Total: ${sale.optString("الإجمالي")} EGP", 24f, y, bold); y += 28f
-        canvas.drawText("Paid: ${sale.optString("المدفوع")} EGP", 24f, y, paint); y += 25f
-        val total = sale.optString("الإجمالي").toDoubleOrNull() ?: 0.0
-        val paid = sale.optString("المدفوع").toDoubleOrNull() ?: 0.0
-        canvas.drawText("Remaining: ${money((total-paid).coerceAtLeast(0.0))} EGP", 24f, y, paint); y += 38f
-        canvas.drawLine(20f,y,400f,y,paint); y += 28f
-        canvas.drawText("Thank you for your business", 24f, y, paint)
+        val page = pdf.startPage(PdfDocument.PageInfo.Builder(width, height, 1).create())
+        val c = page.canvas
+        val navy = android.graphics.Color.rgb(20,43,74)
+        val teal = android.graphics.Color.rgb(10,166,148)
+        val ink = android.graphics.Color.rgb(38,51,66)
+        val muted = android.graphics.Color.rgb(112,126,145)
+        val p = Paint(Paint.ANTI_ALIAS_FLAG)
+        // Brand header
+        p.color = navy; c.drawRoundRect(18f,18f,462f,145f,22f,22f,p)
+        p.color = teal; c.drawRoundRect(34f,38f,112f,116f,18f,18f,p)
+        p.color = android.graphics.Color.WHITE; p.textSize=35f; p.typeface=android.graphics.Typeface.create("sans-serif",android.graphics.Typeface.BOLD)
+        c.drawText("T+",52f,88f,p)
+        p.textSize=25f; c.drawText("TAJER PLUS",132f,70f,p)
+        p.textSize=17f; c.drawText("تاجر بلس",132f,101f,p)
+        p.textSize=12f; p.alpha=210; c.drawText("SMART BUSINESS INVOICE",132f,124f,p); p.alpha=255
+        fun text(value:String,x:Float,y:Float,size:Float=15f,bold:Boolean=false,color:Int=ink){
+            p.color=color;p.textSize=size;p.typeface=android.graphics.Typeface.create("sans-serif",if(bold) android.graphics.Typeface.BOLD else android.graphics.Typeface.NORMAL);c.drawText(value,x,y,p)
+        }
+        fun rtl(value:String, top:Float, size:Float=16f, color:Int=ink, bold:Boolean=false){
+            val tp=TextPaint(Paint.ANTI_ALIAS_FLAG).apply{ textSize=size; this.color=color; typeface=android.graphics.Typeface.create("sans-serif",if(bold) android.graphics.Typeface.BOLD else android.graphics.Typeface.NORMAL) }
+            val layout=StaticLayout.Builder.obtain(value,0,value.length,tp,410).setAlignment(Layout.Alignment.ALIGN_OPPOSITE).setIncludePad(false).build()
+            c.save();c.translate(35f,top);layout.draw(c);c.restore()
+        }
+        rtl("فاتورة مبيعات",166f,22f,navy,true)
+        val invoice=sale.optString("رقم الفاتورة","-")
+        text("INVOICE  $invoice",35f,220f,13f,true,teal)
+        text(SimpleDateFormat("yyyy-MM-dd  HH:mm",Locale.US).format(Date()),300f,220f,12f,false,muted)
+        p.color=android.graphics.Color.rgb(231,237,243);c.drawRoundRect(28f,238f,452f,328f,15f,15f,p)
+        rtl("العميل: ${sale.optString("اسم العميل").ifBlank { "عميل نقدي" }}",253f,16f,navy,true)
+        rtl("المنتج: ${sale.optString("اسم المنتج","-")}",282f,16f)
+        rtl("الكمية: ${sale.optString("الكمية","-")}",310f,15f)
+        // Totals block
+        p.color=teal;c.drawRoundRect(28f,350f,452f,485f,18f,18f,p)
+        rtl("إجمالي الفاتورة",367f,16f,android.graphics.Color.WHITE,false)
+        text("${sale.optString("الإجمالي","0")} EGP",35f,421f,27f,true,android.graphics.Color.WHITE)
+        val total=sale.optString("الإجمالي").toDoubleOrNull()?:0.0
+        val paid=sale.optString("المدفوع").toDoubleOrNull()?:0.0
+        val remaining=(total-paid).coerceAtLeast(0.0)
+        rtl("المدفوع: ${money(paid)} ج.م",448f,15f,android.graphics.Color.WHITE)
+        p.color=android.graphics.Color.rgb(242,246,250);c.drawRoundRect(28f,510f,452f,610f,16f,16f,p)
+        rtl("المتبقي",526f,15f,muted)
+        text("${money(remaining)} EGP",35f,570f,24f,true,if(remaining>0) android.graphics.Color.rgb(190,91,56) else teal)
+        p.color=android.graphics.Color.rgb(220,228,236);c.drawLine(35f,640f,445f,640f,p)
+        rtl("شكرًا لثقتك — نتمنى لك يومًا مليئًا بالنجاح",654f,14f,navy,true)
+        text("Powered by Tajer Plus",145f,718f,12f,false,muted)
         pdf.finishPage(page)
-        val name = "TajerPlus_${sale.optString("رقم الفاتورة", System.currentTimeMillis().toString())}.pdf"
-        val file = File(context.cacheDir, name)
-        FileOutputStream(file).use { pdf.writeTo(it) }
-        pdf.close()
-        val uri = androidx.core.content.FileProvider.getUriForFile(context, context.packageName + ".provider", file)
-        val share = Intent(Intent.ACTION_SEND).apply { type="application/pdf"; putExtra(Intent.EXTRA_STREAM,uri); addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION) }
-        context.startActivity(Intent.createChooser(share,"حفظ أو طباعة الفاتورة" ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-    } catch (e: Exception) {
-        Toast.makeText(context,"تم حفظ البيع، لكن تعذر إنشاء الفاتورة: ${e.message}",Toast.LENGTH_LONG).show()
-    }
+        val name="TajerPlus_${invoice.ifBlank { System.currentTimeMillis().toString() }}.pdf"
+        val file=File(context.cacheDir,name);FileOutputStream(file).use{pdf.writeTo(it)};pdf.close()
+        val uri=FileProvider.getUriForFile(context,context.packageName+".provider",file)
+        val share=Intent(Intent.ACTION_SEND).apply{type="application/pdf";putExtra(Intent.EXTRA_STREAM,uri);addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)}
+        context.startActivity(Intent.createChooser(share,"حفظ أو طباعة الفاتورة").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+    } catch(e:Exception){Toast.makeText(context,"تم حفظ البيع، لكن تعذر إنشاء الفاتورة: ${e.message}",Toast.LENGTH_LONG).show()}
 }
 
 @Composable private fun Reports(store:LocalStore,refresh:Int){val sales=store.all("المبيعات");val expenses=store.all("المصروفات");val revenue=sales.sumOf{it.optString("الإجمالي").toDoubleOrNull()?:0.0};val paid=sales.sumOf{it.optString("المدفوع").toDoubleOrNull()?:0.0};val cost=expenses.sumOf{it.optString("المبلغ").toDoubleOrNull()?:0.0};val debts=sales.sumOf{((it.optString("الإجمالي").toDoubleOrNull()?:0.0)-(it.optString("المدفوع").toDoubleOrNull()?:0.0)).coerceAtLeast(0.0)};LazyColumn(Modifier.fillMaxSize(),contentPadding=PaddingValues(18.dp),verticalArrangement=Arrangement.spacedBy(12.dp)){item{Text("التقارير",fontSize=26.sp,fontWeight=FontWeight.ExtraBold,color=Navy);Text("ملخص الأرقام المسجلة على هذا الجهاز",color=Muted)};item{ReportCard("إجمالي المبيعات",revenue);ReportCard("المبالغ المحصلة",paid);ReportCard("المبالغ المتبقية من الفواتير",debts);ReportCard("إجمالي المصروفات",cost);ReportCard("صافي نقدي تقريبي",paid-cost)};item{Text("تنبيه: صافي النقدي هنا = المحصل ناقص المصروفات، ولا يمثل صافي الربح المحاسبي دون احتساب تكلفة البضاعة.",fontSize=12.sp,color=Muted)}}}
