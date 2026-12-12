@@ -1,6 +1,7 @@
 package com.tajerplus.app
 
 import android.os.Bundle
+import android.app.Activity
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.compose.BackHandler
@@ -16,6 +17,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
@@ -44,6 +46,7 @@ private data class Page(val key: String, val title: String, val icon: ImageVecto
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun TajerPlusApp() {
+    val context = LocalContext.current
     val pages = listOf(
         Page("home", "الرئيسية", Icons.Default.Home),
         Page("sales", "المبيعات", Icons.Default.PointOfSale),
@@ -135,7 +138,7 @@ fun TajerPlusApp() {
                 onDismissRequest = { showExit = false },
                 title = { Text("الخروج من تاجر بلس") },
                 text = { Text("هل تريد إغلاق التطبيق؟") },
-                confirmButton = { TextButton(onClick = { showExit = false; (this@TajerPlusApp).let { } }) { Text("إغلاق") } },
+                confirmButton = { TextButton(onClick = { showExit = false; (context as? Activity)?.finish() }) { Text("إغلاق") } },
                 dismissButton = { TextButton(onClick = { showExit = false }) { Text("إلغاء") } }
             )
         }
@@ -299,6 +302,7 @@ private fun CustomersScreen(modifier: Modifier, customers: List<Customer>, onCha
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun EmployeesScreen(modifier: Modifier, employees: List<Employee>, onChange: (List<Employee>) -> Unit) {
     var name by remember { mutableStateOf("") }
