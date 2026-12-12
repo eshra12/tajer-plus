@@ -11,8 +11,8 @@ android {
         applicationId = "com.tajerplus.app"
         minSdk = 24
         targetSdk = 35
-        versionCode = 7
-        versionName = "1.7.0"
+        versionCode = 8
+        versionName = "1.8.0"
         buildConfigField("String", "SUPABASE_URL", "\"https://yuhbpcewusemzgvymbnd.supabase.co\"")
         buildConfigField("String", "SUPABASE_ANON_KEY", "\"sb_publishable_ja434G72Cw-lJcEXxf8sFg_qZQoKH2c\"")
         buildConfigField("String", "RECOVERY_URL", "\"https://eshra12.github.io/tajer-plus/recovery.html\"")
@@ -37,5 +37,6 @@ dependencies {
     implementation("com.journeyapps:zxing-android-embedded:4.3.0")
     implementation("io.coil-kt:coil-compose:2.7.0")
     implementation("androidx.core:core-ktx:1.15.0")
+    implementation("androidx.work:work-runtime-ktx:2.10.0")
     debugImplementation("androidx.compose.ui:ui-tooling")
 }

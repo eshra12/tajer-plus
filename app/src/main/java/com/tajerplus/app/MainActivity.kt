@@ -8,6 +8,8 @@ import android.text.Layout
 import android.text.TextPaint
 import android.content.Intent
 import android.net.Uri
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.provider.OpenableColumns
 import android.content.ContentValues
 import android.os.Build
@@ -24,6 +26,16 @@ import java.io.OutputStreamWriter
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.delay
+import androidx.work.Constraints
+import androidx.work.CoroutineWorker
+import androidx.work.ExistingPeriodicWorkPolicy
+import androidx.work.ExistingWorkPolicy
+import androidx.work.NetworkType
+import androidx.work.OneTimeWorkRequestBuilder
+import androidx.work.PeriodicWorkRequestBuilder
+import androidx.work.WorkManager
+import androidx.work.WorkerParameters
 import org.json.JSONArray
 import org.json.JSONObject
 import androidx.activity.ComponentActivity
@@ -83,7 +95,7 @@ private val DarkBg = Color(0xFF101923)
 private val DarkSurface = Color(0xFF1B2936)
 
 class MainActivity : ComponentActivity() {
-    override fun onCreate(savedInstanceState: Bundle?) { super.onCreate(savedInstanceState); setContent { TajerApp() } }
+    override fun onCreate(savedInstanceState: Bundle?) { super.onCreate(savedInstanceState); OfflineSyncScheduler.schedule(this); setContent { TajerApp() } }
 }
 
 private enum class AuthMode { LOGIN, SIGNUP, FORGOT }
@@ -155,7 +167,7 @@ private object SupabaseAuth {
                                     AuthMode.LOGIN -> {
                                         val token = result.optString("access_token")
                                         if (token.isBlank()) message = "لم يتم تسجيل الدخول. افحص تأكيد البريد الإلكتروني." else {
-                                            context.getSharedPreferences("tajer_auth", Context.MODE_PRIVATE).edit().putString("access_token", token).putString("refresh_token", result.optString("refresh_token")).putString("email", e).apply()
+                                            context.getSharedPreferences("tajer_auth", Context.MODE_PRIVATE).edit().putString("access_token", token).putString("refresh_token", result.optString("refresh_token")).putString("email", e).putString("user_id", result.optJSONObject("user")?.optString("id").orEmpty()).apply()
                                             onSignedIn()
                                         }
                                     }
@@ -191,12 +203,86 @@ private val sections = listOf(
 )
 private class LocalStore(context:Context) {
     private val prefs=context.getSharedPreferences("tajer_plus_data",Context.MODE_PRIVATE)
-    fun get(section:String):MutableList<JSONObject>{ val a=JSONArray(prefs.getString(section,"[]")); return MutableList(a.length()){a.getJSONObject(it)} }
-    fun save(section:String, rows:List<JSONObject>){ val a=JSONArray(); rows.forEach{a.put(it)}; prefs.edit().putString(section,a.toString()).apply() }
+    private val queueKey="offline_outbox_v1"
+    private fun stamp()=SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'",Locale.US).apply{timeZone=java.util.TimeZone.getTimeZone("UTC")}.format(Date())
+    private fun enqueue(section:String,obj:JSONObject,deleted:Boolean=false){
+        val id=obj.optString("_id").ifBlank{java.util.UUID.randomUUID().toString()}
+        obj.put("_id",id); obj.put("_updated_at",stamp())
+        val q=JSONArray(prefs.getString(queueKey,"[]")); val next=JSONArray()
+        for(i in 0 until q.length()){val item=q.getJSONObject(i);if(!(item.optString("section")==section && item.optString("record_id")==id))next.put(item)}
+        next.put(JSONObject().put("section",section).put("record_id",id).put("payload",JSONObject(obj.toString())).put("is_deleted",deleted).put("updated_at",obj.optString("_updated_at")))
+        prefs.edit().putString(queueKey,next.toString()).apply()
+    }
+    fun get(section:String):MutableList<JSONObject>{
+        val a=JSONArray(prefs.getString(section,"[]")); val rows=MutableList(a.length()){a.getJSONObject(it)}; var changed=false
+        rows.forEach{if(it.optString("_id").isBlank()){it.put("_id",java.util.UUID.randomUUID().toString());it.put("_updated_at",stamp());changed=true}}
+        if(changed){rows.forEach{enqueue(section,it)};saveRaw(section,rows)}
+        return rows
+    }
+    private fun saveRaw(section:String,rows:List<JSONObject>){val a=JSONArray();rows.forEach{a.put(it)};prefs.edit().putString(section,a.toString()).apply()}
+    fun save(section:String, rows:List<JSONObject>){ rows.forEach{enqueue(section,it)}; saveRaw(section,rows) }
     fun all(section:String)=get(section)
-    fun add(section:String,obj:JSONObject){ val rows=get(section); rows.add(0,obj); save(section,rows) }
-    fun replace(section:String,index:Int,obj:JSONObject){val rows=get(section); if(index in rows.indices){rows[index]=obj;save(section,rows)}}
-    fun delete(section:String,index:Int){val rows=get(section);if(index in rows.indices){rows.removeAt(index);save(section,rows)}}
+    fun add(section:String,obj:JSONObject){ val rows=get(section); if(obj.optString("_id").isBlank())obj.put("_id",java.util.UUID.randomUUID().toString()); rows.add(0,obj); enqueue(section,obj); saveRaw(section,rows) }
+    fun replace(section:String,index:Int,obj:JSONObject){val rows=get(section); if(index in rows.indices){obj.put("_id",rows[index].optString("_id"));rows[index]=obj;enqueue(section,obj);saveRaw(section,rows)}}
+    fun delete(section:String,index:Int){val rows=get(section);if(index in rows.indices){val removed=rows.removeAt(index);saveRaw(section,rows);enqueue(section,removed,true)}}
+    fun pending():JSONArray=JSONArray(prefs.getString(queueKey,"[]"))
+    fun markSynced(section:String,id:String,updatedAt:String){val q=pending();val out=JSONArray();for(i in 0 until q.length()){val x=q.getJSONObject(i);if(!(x.optString("section")==section&&x.optString("record_id")==id&&x.optString("updated_at")==updatedAt))out.put(x)};prefs.edit().putString(queueKey,out.toString()).apply()}
+    fun mergeRemote(section:String,id:String,payload:JSONObject,deleted:Boolean){
+        val q=pending();for(i in 0 until q.length()){val x=q.getJSONObject(i);if(x.optString("section")==section&&x.optString("record_id")==id)return}
+        val rows=get(section);val idx=rows.indexOfFirst{it.optString("_id")==id}
+        if(deleted){if(idx>=0){rows.removeAt(idx);saveRaw(section,rows)}}else{payload.put("_id",id);if(idx>=0)rows[idx]=payload else rows.add(0,payload);saveRaw(section,rows)}
+    }
+    fun lastSync()=prefs.getString("last_cloud_sync", "1970-01-01T00:00:00.000Z") ?: "1970-01-01T00:00:00.000Z"
+    fun setLastSync(value:String){prefs.edit().putString("last_cloud_sync",value).apply()}
+}
+
+private object OfflineSync {
+    private fun request(method:String,path:String,token:String,body:String?=null):String {
+        val url=URL(BuildConfig.SUPABASE_URL.trimEnd('/')+"/rest/v1/"+path)
+        val c=(url.openConnection() as HttpURLConnection).apply{requestMethod=method;connectTimeout=12000;readTimeout=20000;setRequestProperty("apikey",BuildConfig.SUPABASE_ANON_KEY);setRequestProperty("Authorization","Bearer $token");setRequestProperty("Content-Type","application/json");if(body!=null){doOutput=true;setRequestProperty("Prefer","resolution=merge-duplicates,return=minimal")}}
+        if(body!=null)OutputStreamWriter(c.outputStream,Charsets.UTF_8).use{it.write(body)}
+        val code=c.responseCode;val stream=if(code in 200..299)c.inputStream else c.errorStream;val text=stream?.bufferedReader()?.use{it.readText()}.orEmpty();if(code !in 200..299)throw IllegalStateException("Sync HTTP $code: $text");return text
+    }
+    fun run(context:Context,store:LocalStore){
+        val auth=context.getSharedPreferences("tajer_auth",Context.MODE_PRIVATE);val token=auth.getString("access_token",null)?:return
+        val userId=auth.getString("user_id",null).orEmpty().ifBlank{val c=(URL(BuildConfig.SUPABASE_URL.trimEnd('/')+"/auth/v1/user").openConnection() as HttpURLConnection).apply{requestMethod="GET";connectTimeout=12000;readTimeout=15000;setRequestProperty("apikey",BuildConfig.SUPABASE_ANON_KEY);setRequestProperty("Authorization","Bearer $token")};val raw=(if(c.responseCode in 200..299)c.inputStream else c.errorStream)?.bufferedReader()?.use{it.readText()}.orEmpty();JSONObject(raw).optString("id").also{auth.edit().putString("user_id",it).apply()}}
+        if(userId.isBlank())return
+        val pending=store.pending()
+        for(i in 0 until pending.length()){
+            val item=pending.getJSONObject(i);val payload=item.optJSONObject("payload")?:JSONObject()
+            val row=JSONObject().put("owner_id",userId).put("section",item.optString("section")).put("record_id",item.optString("record_id")).put("payload",payload).put("is_deleted",item.optBoolean("is_deleted")).put("updated_at",item.optString("updated_at"))
+            request("POST","offline_records?on_conflict=owner_id,section,record_id",token,"[${row}]")
+            store.markSynced(item.optString("section"),item.optString("record_id"),item.optString("updated_at"))
+        }
+        val since=java.net.URLEncoder.encode(store.lastSync(),"UTF-8")
+        val remote=JSONArray(request("GET","offline_records?select=section,record_id,payload,is_deleted,updated_at&owner_id=eq.$userId&updated_at=gt.$since&order=updated_at.asc&limit=1000",token))
+        var latest=store.lastSync()
+        for(i in 0 until remote.length()){
+            val row=remote.getJSONObject(i);val section=row.optString("section");val id=row.optString("record_id");store.mergeRemote(section,id,row.optJSONObject("payload")?:JSONObject(),row.optBoolean("is_deleted"));val ts=row.optString("updated_at");if(ts>latest)latest=ts
+        }
+        store.setLastSync(latest)
+    }
+}
+private fun hasInternet(context:Context):Boolean {
+    val cm=context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+    val network=cm.activeNetwork?:return false;val caps=cm.getNetworkCapabilities(network)?:return false
+    return caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)&&caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+}
+
+private class TajerSyncWorker(context:Context,params:WorkerParameters):CoroutineWorker(context,params){
+    override suspend fun doWork():Result = try {
+        withContext(Dispatchers.IO){OfflineSync.run(applicationContext,LocalStore(applicationContext))}
+        Result.success()
+    } catch (_:Exception) { Result.retry() }
+}
+private object OfflineSyncScheduler {
+    fun schedule(context:Context){
+        val constraints=Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build()
+        val once=OneTimeWorkRequestBuilder<TajerSyncWorker>().setConstraints(constraints).build()
+        WorkManager.getInstance(context).enqueueUniqueWork("tajer-offline-sync-now",ExistingWorkPolicy.KEEP,once)
+        val periodic=PeriodicWorkRequestBuilder<TajerSyncWorker>(15,java.util.concurrent.TimeUnit.MINUTES).setConstraints(constraints).build()
+        WorkManager.getInstance(context).enqueueUniquePeriodicWork("tajer-offline-sync-periodic",ExistingPeriodicWorkPolicy.KEEP,periodic)
+    }
 }
 
 @Composable fun TajerApp(){
@@ -215,10 +301,20 @@ private class LocalStore(context:Context) {
 @Composable private fun BusinessApp(onSignOut: () -> Unit){
     val context= LocalContext.current
     val store= remember { LocalStore(context) }
+    var refresh by remember { mutableIntStateOf(0) }
+    LaunchedEffect(Unit) {
+        // Migrate existing local records into the durable outbox on first launch of this version.
+        listOf("المنتجات","المبيعات","المصروفات","العملاء والديون","الموردون","الموظفون","الفروع").forEach { store.all(it) }
+        while (true) {
+            if (hasInternet(context)) {
+                try { withContext(Dispatchers.IO) { OfflineSync.run(context, store) }; refresh++ } catch (_: Exception) { /* يحتفظ بالسجل محليًا ويعيد المحاولة لاحقًا */ }
+            }
+            delay(30_000)
+        }
+    }
     var page by rememberSaveable { mutableStateOf("الرئيسية") }
     var showExit by rememberSaveable { mutableStateOf(false) }
     val history= remember { mutableStateListOf<String>() }
-    var refresh by remember { mutableIntStateOf(0) }
     fun open(p:String){if(page!=p){history.add(page);page=p}}
     BackHandler { if(history.isNotEmpty()) page=history.removeAt(history.lastIndex) else showExit=true }
     val prefs = remember { context.getSharedPreferences("tajer_plus_preferences", Context.MODE_PRIVATE) }
@@ -277,7 +373,7 @@ private class LocalStore(context:Context) {
     Column(Modifier.fillMaxSize()){
         Row(Modifier.fillMaxWidth().padding(18.dp),verticalAlignment=Alignment.CenterVertically){Column(Modifier.weight(1f)){Text(section.title,fontSize=25.sp,fontWeight=FontWeight.ExtraBold,color=Navy);Text("${rows.size} سجل",color=Muted,fontSize=12.sp)};Button(onClick={editing=-1;showForm=true},colors=ButtonDefaults.buttonColors(containerColor=Teal),shape=RoundedCornerShape(14.dp)){Icon(Icons.Default.Add,null);Spacer(Modifier.width(5.dp));Text("إضافة")}}
         if(rows.isEmpty()) Box(Modifier.fillMaxSize(),contentAlignment=Alignment.Center){Column(horizontalAlignment=Alignment.CenterHorizontally){Icon(section.icon,null,tint=Teal,modifier=Modifier.size(54.dp));Spacer(Modifier.height(10.dp));Text("لا توجد بيانات حتى الآن",color=Navy,fontWeight=FontWeight.Bold);Text("اضغط إضافة لتسجيل أول ${section.title}",color=Muted,fontSize=12.sp)}}
-        else LazyColumn(contentPadding=PaddingValues(start=16.dp,end=16.dp,bottom=24.dp),verticalArrangement=Arrangement.spacedBy(9.dp)){items(rows.size){i->val row=rows[i];Surface(color=White,shape=RoundedCornerShape(17.dp)){Row(Modifier.fillMaxWidth().clickable{editing=i;showForm=true}.padding(15.dp),verticalAlignment=Alignment.CenterVertically){if(section.title=="المنتجات" && row.optString("صورة المنتج").isNotBlank()) { AsyncImage(model=row.optString("صورة المنتج"),contentDescription="صورة المنتج",modifier=Modifier.size(44.dp).clip(RoundedCornerShape(12.dp)),contentScale=ContentScale.Crop) } else { Box(Modifier.size(40.dp).clip(RoundedCornerShape(12.dp)).background(Teal.copy(.12f)),contentAlignment=Alignment.Center){Icon(section.icon,null,tint=Teal)} };Spacer(Modifier.width(12.dp));Column(Modifier.weight(1f)){Text(row.optString(section.fields.firstOrNull().orEmpty(),section.title),fontWeight=FontWeight.Bold,color=Navy,maxLines=1,overflow=TextOverflow.Ellipsis);val detail=section.fields.drop(1).mapNotNull{f->row.optString(f).takeIf{it.isNotBlank()}?.let{"$f: $it"}}.take(2).joinToString(" • ");Text(detail.ifBlank{"اضغط للتعديل"},fontSize=11.sp,color=Muted,maxLines=1,overflow=TextOverflow.Ellipsis)};TextButton(onClick={if(section.title=="المبيعات") adjustStock(store,row,+1);store.delete(section.title,i);onChanged()}){Icon(Icons.Default.DeleteOutline,null,tint=Color(0xFFD65B62))}}}}}
+        else LazyColumn(contentPadding=PaddingValues(start=16.dp,end=16.dp,bottom=24.dp),verticalArrangement=Arrangement.spacedBy(9.dp)){items(rows.size){i->val row=rows[i];Surface(color=White,shape=RoundedCornerShape(17.dp)){Row(Modifier.fillMaxWidth().clickable{editing=i;showForm=true}.padding(15.dp),verticalAlignment=Alignment.CenterVertically){if(section.title=="المنتجات" && row.optString("صورة المنتج").isNotBlank()) { AsyncImage(model=row.optString("صورة المنتج"),contentDescription="صورة المنتج",modifier=Modifier.size(44.dp).clip(RoundedCornerShape(12.dp)),contentScale=ContentScale.Crop) } else { Box(Modifier.size(40.dp).clip(RoundedCornerShape(12.dp)).background(Teal.copy(.12f)),contentAlignment=Alignment.Center){Icon(section.icon,null,tint=Teal)} };Spacer(Modifier.width(12.dp));Column(Modifier.weight(1f)){Text(row.optString(section.fields.firstOrNull().orEmpty(),section.title),fontWeight=FontWeight.Bold,color=Navy,maxLines=1,overflow=TextOverflow.Ellipsis);val detail=section.fields.drop(1).mapNotNull{f->row.optString(f).takeIf{it.isNotBlank()}?.let{"$f: $it"}}.take(2).joinToString(" • ");Text(detail.ifBlank{"اضغط للتعديل"},fontSize=11.sp,color=Muted,maxLines=1,overflow=TextOverflow.Ellipsis)};if(section.title=="المبيعات") TextButton(onClick={createInvoicePdf(context,row)}){Icon(Icons.Default.PictureAsPdf,null,tint=Teal);Text("فاتورة",fontSize=11.sp)};TextButton(onClick={if(section.title=="المبيعات") adjustStock(store,row,+1);store.delete(section.title,i);onChanged()}){Icon(Icons.Default.DeleteOutline,null,tint=Color(0xFFD65B62))}}}}}
     }
     if(showForm){val initial=if(editing>=0) rows[editing] else null;RecordDialog(section,initial,{data->
         var accepted=true
@@ -295,7 +391,6 @@ private class LocalStore(context:Context) {
                     val invoiceNo = "TP-" + SimpleDateFormat("yyyyMMdd-HHmmss",Locale.US).format(Date())
                     data.put("رقم الفاتورة", invoiceNo)
                     store.replace(section.title,0,data)
-                    createInvoicePdf(context,data)
                 }
             }
             onChanged();showForm=false
@@ -438,7 +533,7 @@ private fun createInvoicePdf(context: Context, sale: JSONObject) {
             Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) { Text("الوضع الداكن / Dark mode",Modifier.weight(1f),color=Navy); Switch(checked=dark,onCheckedChange={dark=it;prefs.edit().putBoolean("dark_mode",it).apply()}) }
             Text("تغيير اللغة أو المظهر يُحفظ على هذا الجهاز. بعض الشاشات والحقول ستظل بالعربية في هذا الإصدار.",color=Muted,fontSize=12.sp)
         } }
-        Surface(color=White,shape=RoundedCornerShape(18.dp)){Column(Modifier.padding(18.dp),verticalArrangement=Arrangement.spacedBy(8.dp)){Text("تاجر بلس",fontWeight=FontWeight.Bold,color=Navy);Text("الإصدار 1.6.0",color=Muted);Text("تسجيل الدخول عبر Supabase. بيانات التشغيل المحلية غير متزامنة سحابيًا بعد.",color=Muted,fontSize=13.sp);Button(onClick=onSignOut,colors=ButtonDefaults.buttonColors(containerColor=Teal)){Text("تسجيل الخروج")}}}
+        Surface(color=White,shape=RoundedCornerShape(18.dp)){Column(Modifier.padding(18.dp),verticalArrangement=Arrangement.spacedBy(8.dp)){Text("تاجر بلس",fontWeight=FontWeight.Bold,color=Navy);Text("الإصدار 1.8.0",color=Muted);Text("يعمل التطبيق محليًا على هذا الجهاز. المزامنة السحابية قيد التجهيز ولم تُفعّل بعد.",color=Muted,fontSize=13.sp);Button(onClick=onSignOut,colors=ButtonDefaults.buttonColors(containerColor=Teal)){Text("تسجيل الخروج")}}}
     }
 }
 
