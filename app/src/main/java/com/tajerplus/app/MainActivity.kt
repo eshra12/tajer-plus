@@ -15,6 +15,10 @@ import org.json.JSONObject
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import com.journeyapps.barcodescanner.ScanContract
+import com.journeyapps.barcodescanner.ScanOptions
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -269,9 +273,33 @@ private fun adjustStock(store:LocalStore,sale:JSONObject,direction:Int):Boolean{
     return true
 }
 
-@Composable private fun RecordDialog(section:Section,initial:JSONObject?,onSave:(JSONObject)->Unit,onDismiss:()->Unit){val values=remember{mutableStateMapOf<String,String>().apply{section.fields.forEach{put(it,initial?.optString(it).orEmpty())}}};AlertDialog(onDismissRequest=onDismiss,title={Text(if(initial==null)"إضافة ${section.title}" else "تعديل ${section.title}",color=Navy,fontWeight=FontWeight.Bold)},text={Column(Modifier.heightIn(max=430.dp).widthIn(min=270.dp),verticalArrangement=Arrangement.spacedBy(9.dp)){section.fields.forEach{field->OutlinedTextField(value=values[field].orEmpty(),onValueChange={values[field]=it},label={Text(field)},singleLine=true,modifier=Modifier.fillMaxWidth(),keyboardOptions=KeyboardOptions(keyboardType=if(field.contains("سعر")||field.contains("مبلغ")||field.contains("كمية")||field.contains("الإجمالي")||field.contains("المدفوع")||field.contains("الرصيد"))KeyboardType.Decimal else KeyboardType.Text))}}},confirmButton={Button(onClick={val obj=JSONObject();values.forEach{(k,v)->obj.put(k,v.trim())};onSave(obj)},enabled=values.values.any{it.isNotBlank()},colors=ButtonDefaults.buttonColors(containerColor=Teal)){Text("حفظ")}},dismissButton={TextButton(onClick=onDismiss){Text("إلغاء")}})}
+@Composable private fun RecordDialog(section:Section,initial:JSONObject?,onSave:(JSONObject)->Unit,onDismiss:()->Unit){
+    val values= remember { mutableStateMapOf<String,String>().apply { section.fields.forEach { put(it, initial?.optString(it).orEmpty()) } } }
+    val context = LocalContext.current
+    val scanner = rememberLauncherForActivityResult(ScanContract()) { result ->
+        if (result.contents != null) values["الباركود"] = result.contents
+    }
+    AlertDialog(
+        onDismissRequest=onDismiss,
+        title={Text(if(initial==null)"إضافة ${section.title}" else "تعديل ${section.title}",color=Navy,fontWeight=FontWeight.Bold)},
+        text={Column(Modifier.heightIn(max=430.dp).widthIn(min=270.dp),verticalArrangement=Arrangement.spacedBy(9.dp)){
+            section.fields.forEach { field ->
+                if (field == "الباركود" && section.title == "المنتجات") {
+                    OutlinedTextField(value=values[field].orEmpty(),onValueChange={values[field]=it},label={Text(field)},singleLine=true,modifier=Modifier.fillMaxWidth(),trailingIcon={
+                        IconButton(onClick={ scanner.launch(ScanOptions().setPrompt("وجّه الكاميرا نحو باركود المنتج").setBeepEnabled(false).setOrientationLocked(false)) }) { Icon(Icons.Default.QrCodeScanner,"مسح الباركود",tint=Teal) }
+                    })
+                    TextButton(onClick={scanner.launch(ScanOptions().setPrompt("امسح باركود المنتج").setBeepEnabled(false).setOrientationLocked(false))}) { Icon(Icons.Default.PhotoCamera,null); Spacer(Modifier.width(6.dp)); Text("تصوير الباركود بالكاميرا") }
+                } else {
+                    OutlinedTextField(value=values[field].orEmpty(),onValueChange={values[field]=it},label={Text(field)},singleLine=true,modifier=Modifier.fillMaxWidth(),keyboardOptions=KeyboardOptions(keyboardType=if(field.contains("سعر")||field.contains("مبلغ")||field.contains("كمية")||field.contains("الإجمالي")||field.contains("المدفوع")||field.contains("الرصيد"))KeyboardType.Decimal else KeyboardType.Text))
+                }
+            }
+        }},
+        confirmButton={Button(onClick={val obj=JSONObject();values.forEach{(k,v)->obj.put(k,v.trim())};onSave(obj)},enabled=values.values.any{it.isNotBlank()},colors=ButtonDefaults.buttonColors(containerColor=Teal)){Text("حفظ")}},
+        dismissButton={TextButton(onClick=onDismiss){Text("إلغاء")}}
+    )
+}
 
 @Composable private fun Reports(store:LocalStore,refresh:Int){val sales=store.all("المبيعات");val expenses=store.all("المصروفات");val revenue=sales.sumOf{it.optString("الإجمالي").toDoubleOrNull()?:0.0};val paid=sales.sumOf{it.optString("المدفوع").toDoubleOrNull()?:0.0};val cost=expenses.sumOf{it.optString("المبلغ").toDoubleOrNull()?:0.0};val debts=sales.sumOf{((it.optString("الإجمالي").toDoubleOrNull()?:0.0)-(it.optString("المدفوع").toDoubleOrNull()?:0.0)).coerceAtLeast(0.0)};LazyColumn(Modifier.fillMaxSize(),contentPadding=PaddingValues(18.dp),verticalArrangement=Arrangement.spacedBy(12.dp)){item{Text("التقارير",fontSize=26.sp,fontWeight=FontWeight.ExtraBold,color=Navy);Text("ملخص الأرقام المسجلة على هذا الجهاز",color=Muted)};item{ReportCard("إجمالي المبيعات",revenue);ReportCard("المبالغ المحصلة",paid);ReportCard("المبالغ المتبقية من الفواتير",debts);ReportCard("إجمالي المصروفات",cost);ReportCard("صافي نقدي تقريبي",paid-cost)};item{Text("تنبيه: صافي النقدي هنا = المحصل ناقص المصروفات، ولا يمثل صافي الربح المحاسبي دون احتساب تكلفة البضاعة.",fontSize=12.sp,color=Muted)}}}
 @Composable private fun ReportCard(label:String,value:Double){Surface(color=White,shape=RoundedCornerShape(16.dp)){Row(Modifier.fillMaxWidth().padding(16.dp),verticalAlignment=Alignment.CenterVertically){Text(label,Modifier.weight(1f),color=Muted);Text("${money(value)} ج.م",color=Navy,fontWeight=FontWeight.Bold)}}}
-@Composable private fun SettingsScreen(onSignOut: () -> Unit){Column(Modifier.fillMaxSize().padding(20.dp),verticalArrangement=Arrangement.spacedBy(12.dp)){Text("الإعدادات",fontSize=26.sp,fontWeight=FontWeight.ExtraBold,color=Navy);Surface(color=White,shape=RoundedCornerShape(18.dp)){Column(Modifier.padding(18.dp),verticalArrangement=Arrangement.spacedBy(8.dp)){Text("تاجر بلس",fontWeight=FontWeight.Bold,color=Navy);Text("الإصدار 1.2.0",color=Muted);Text("تم ربط تسجيل الدخول بخدمة Supabase. بيانات التشغيل المحلية لم تتم مزامنتها سحابيًا بعد.",color=Muted,fontSize=13.sp); Button(onClick=onSignOut, colors=ButtonDefaults.buttonColors(containerColor=Teal)){Text("تسجيل الخروج")}}}}}
+@Composable private fun SettingsScreen(onSignOut: () -> Unit){Column(Modifier.fillMaxSize().padding(20.dp),verticalArrangement=Arrangement.spacedBy(12.dp)){Text("الإعدادات",fontSize=26.sp,fontWeight=FontWeight.ExtraBold,color=Navy);Surface(color=White,shape=RoundedCornerShape(18.dp)){Column(Modifier.padding(18.dp),verticalArrangement=Arrangement.spacedBy(8.dp)){Text("تاجر بلس",fontWeight=FontWeight.Bold,color=Navy);Text("الإصدار 1.5.0",color=Muted);Text("تم ربط تسجيل الدخول بخدمة Supabase. بيانات التشغيل المحلية لم تتم مزامنتها سحابيًا بعد.",color=Muted,fontSize=13.sp); Button(onClick=onSignOut, colors=ButtonDefaults.buttonColors(containerColor=Teal)){Text("تسجيل الخروج")}}}}}
 private fun money(v:Double)=String.format(Locale.US,"%,.2f",v)
