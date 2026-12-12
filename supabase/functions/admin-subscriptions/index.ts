@@ -40,12 +40,25 @@ Deno.serve(async (req) => {
       if (error) throw error; return json({ plan: data });
     }
     if (action === "activate") {
-      const { user_id, plan_code, note } = body;
-      if (!user_id || !plan_code) return json({ error: "اختر المستخدم والباقة" }, 400);
+      const { plan_code, note } = body;
+      let userId = String(body.user_id || "");
+      const email = String(body.email || "").trim().toLowerCase();
+      if (!plan_code || (!userId && !email)) return json({ error: "أدخل بريد المستخدم واختر الباقة" }, 400);
+      if (email) {
+        let found = null;
+        for (let page = 1; page <= 20 && !found; page++) {
+          const { data: pageData, error: pageError } = await admin.auth.admin.listUsers({ page, perPage: 100 });
+          if (pageError) throw pageError;
+          found = pageData.users.find(u => (u.email || "").toLowerCase() === email) || null;
+          if (found || pageData.users.length < 100) break;
+        }
+        if (!found) return json({ error: "لا يوجد حساب بهذا البريد الإلكتروني" }, 404);
+        userId = found.id;
+      }
       const { data: plan, error: planError } = await admin.from("subscription_plans").select("code,duration_days").eq("code", plan_code).eq("active", true).maybeSingle();
       if (planError || !plan) return json({ error: "الباقة غير موجودة أو غير مفعلة" }, 400);
       const start = new Date(); const end = new Date(start.getTime() + plan.duration_days * 86400000);
-      const { data, error } = await admin.from("subscriptions").insert({ user_id, plan_code, starts_at: start.toISOString(), ends_at: end.toISOString(), status: "active", note: String(note || "").slice(0,500), created_by: userData.user.id }).select().single();
+      const { data, error } = await admin.from("subscriptions").insert({ user_id: userId, plan_code, starts_at: start.toISOString(), ends_at: end.toISOString(), status: "active", note: String(note || "").slice(0,500), created_by: userData.user.id }).select().single();
       if (error) throw error; return json({ subscription: data });
     }
     if (action === "cancel") {
@@ -55,7 +68,19 @@ Deno.serve(async (req) => {
     }
     if (action === "send_message") {
       const title = String(body.title || "").trim(), message = String(body.body || "").trim();
-      const recipient = body.recipient_user_id ? String(body.recipient_user_id) : null;
+      let recipient = body.recipient_user_id ? String(body.recipient_user_id) : null;
+      const recipientEmail = String(body.recipient_email || "").trim().toLowerCase();
+      if (recipientEmail) {
+        let found = null;
+        for (let page = 1; page <= 20 && !found; page++) {
+          const { data: pageData, error: pageError } = await admin.auth.admin.listUsers({ page, perPage: 100 });
+          if (pageError) throw pageError;
+          found = pageData.users.find(u => (u.email || "").toLowerCase() === recipientEmail) || null;
+          if (found || pageData.users.length < 100) break;
+        }
+        if (!found) return json({ error: "لا يوجد حساب بهذا البريد الإلكتروني" }, 404);
+        recipient = found.id;
+      }
       const type = ["info","success","warning","important"].includes(body.message_type) ? body.message_type : "info";
       if (!title || title.length > 160 || !message || message.length > 5000) return json({ error: "العنوان أو نص الرسالة غير صحيح" }, 400);
       if (recipient) { const { data: u, error } = await admin.auth.admin.getUserById(recipient); if (error || !u.user) return json({ error: "المستخدم غير موجود" }, 404); }

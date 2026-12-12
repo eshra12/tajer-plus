@@ -1,5 +1,6 @@
 package com.tajerplus.admin
 
+import android.content.Context
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -23,144 +24,130 @@ import org.json.JSONObject
 
 private val JSON = "application/json; charset=utf-8".toMediaType()
 private val http = OkHttpClient()
+private const val PREFS = "tajer_admin_session"
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        setContent { MaterialTheme { AdminApp() } }
+        setContent { MaterialTheme { AdminApp(this) } }
     }
 }
 
+private data class AuthSession(val access: String, val refresh: String)
 private object Api {
-    suspend fun login(email: String, password: String): String = withContext(Dispatchers.IO) {
+    suspend fun login(email: String, password: String): AuthSession = withContext(Dispatchers.IO) {
         val body = JSONObject().put("email", email).put("password", password).toString().toRequestBody(JSON)
-        val req = Request.Builder().url("${BuildConfig.SUPABASE_URL}/auth/v1/token?grant_type=password")
-            .addHeader("apikey", BuildConfig.SUPABASE_ANON_KEY).post(body).build()
-        val response = http.newCall(req).execute()
-        val text = response.body?.string().orEmpty()
-        if (!response.isSuccessful) throw Exception(errorText(text, "تعذر تسجيل الدخول"))
-        val obj = JSONObject(text)
-        obj.optString("access_token").takeIf { it.isNotBlank() } ?: throw Exception("لم يصل رمز الدخول")
+        val req = Request.Builder().url("${BuildConfig.SUPABASE_URL}/auth/v1/token?grant_type=password").addHeader("apikey", BuildConfig.SUPABASE_ANON_KEY).post(body).build()
+        val res = http.newCall(req).execute(); val raw = res.body?.string().orEmpty()
+        if (!res.isSuccessful) throw Exception(errorText(raw, "تعذر تسجيل الدخول"))
+        val o = JSONObject(raw); AuthSession(o.optString("access_token"), o.optString("refresh_token"))
     }
-
+    suspend fun refresh(refresh: String): AuthSession = withContext(Dispatchers.IO) {
+        val body = JSONObject().put("refresh_token", refresh).toString().toRequestBody(JSON)
+        val req = Request.Builder().url("${BuildConfig.SUPABASE_URL}/auth/v1/token?grant_type=refresh_token").addHeader("apikey", BuildConfig.SUPABASE_ANON_KEY).post(body).build()
+        val res = http.newCall(req).execute(); val raw = res.body?.string().orEmpty()
+        if (!res.isSuccessful) throw Exception(errorText(raw, "انتهت الجلسة، سجل الدخول مجددًا"))
+        val o = JSONObject(raw); AuthSession(o.optString("access_token"), o.optString("refresh_token", refresh))
+    }
     suspend fun action(token: String, data: JSONObject): JSONObject = withContext(Dispatchers.IO) {
-        val req = Request.Builder().url("${BuildConfig.SUPABASE_URL}/functions/v1/admin-subscriptions")
-            .addHeader("apikey", BuildConfig.SUPABASE_ANON_KEY)
-            .addHeader("Authorization", "Bearer $token")
-            .post(data.toString().toRequestBody(JSON)).build()
-        val response = http.newCall(req).execute()
-        val text = response.body?.string().orEmpty()
-        if (!response.isSuccessful) throw Exception(errorText(text, "فشل تنفيذ العملية"))
-        JSONObject(text)
+        val req = Request.Builder().url("${BuildConfig.SUPABASE_URL}/functions/v1/admin-subscriptions").addHeader("apikey", BuildConfig.SUPABASE_ANON_KEY).addHeader("Authorization", "Bearer $token").post(data.toString().toRequestBody(JSON)).build()
+        val res = http.newCall(req).execute(); val raw = res.body?.string().orEmpty()
+        if (!res.isSuccessful) throw Exception(errorText(raw, "فشل تنفيذ العملية"))
+        JSONObject(raw)
     }
-
-    private fun errorText(raw: String, fallback: String): String = try {
-        JSONObject(raw).optString("error_description").ifBlank { JSONObject(raw).optString("msg").ifBlank { JSONObject(raw).optString("error").ifBlank { fallback } } }
-    } catch (_: Exception) { fallback }
+    private fun errorText(raw: String, fallback: String): String = try { val o=JSONObject(raw); o.optString("error_description").ifBlank { o.optString("msg").ifBlank { o.optString("error").ifBlank { fallback } } } } catch (_: Exception) { fallback }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun AdminApp() {
-    var token by remember { mutableStateOf("") }
-    var email by remember { mutableStateOf("") }
-    var password by remember { mutableStateOf("") }
-    var busy by remember { mutableStateOf(false) }
-    var message by remember { mutableStateOf("لوحة الإدارة مخصصة لحساب super_admin فقط") }
+private fun AdminApp(context: Context) {
+    val prefs = remember { context.getSharedPreferences(PREFS, Context.MODE_PRIVATE) }
+    var token by remember { mutableStateOf(prefs.getString("access", "") ?: "") }
+    var refreshToken by remember { mutableStateOf(prefs.getString("refresh", "") ?: "") }
+    var email by remember { mutableStateOf("") }; var password by remember { mutableStateOf("") }
+    var busy by remember { mutableStateOf(false) }; var message by remember { mutableStateOf("حساب المدير الأعلى فقط") }
     var tab by remember { mutableStateOf("users") }
-    var users by remember { mutableStateOf(listOf<JSONObject>()) }
-    var plans by remember { mutableStateOf(listOf<JSONObject>()) }
-    var selectedUser by remember { mutableStateOf("") }
-    var selectedPlan by remember { mutableStateOf("monthly") }
-    var title by remember { mutableStateOf("") }
-    var body by remember { mutableStateOf("") }
-    var versionCode by remember { mutableStateOf("1") }
-    var versionName by remember { mutableStateOf("1.0.0") }
-    var apkUrl by remember { mutableStateOf("") }
+    var users by remember { mutableStateOf(listOf<JSONObject>()) }; var plans by remember { mutableStateOf(listOf<JSONObject>()) }
+    var search by remember { mutableStateOf("") }; var targetEmail by remember { mutableStateOf("") }; var selectedPlan by remember { mutableStateOf("") }
+    var planCode by remember { mutableStateOf("") }; var planAr by remember { mutableStateOf("") }; var planEn by remember { mutableStateOf("") }; var planPrice by remember { mutableStateOf("0") }; var planDays by remember { mutableStateOf("30") }
+    var title by remember { mutableStateOf("") }; var body by remember { mutableStateOf("") }; var recipient by remember { mutableStateOf("") }
+    var versionCode by remember { mutableStateOf("1") }; var versionName by remember { mutableStateOf("1.0.0") }; var apkUrl by remember { mutableStateOf("") }; var forceUpdate by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
 
-    fun runTask(block: suspend () -> Unit) {
-        scope.launch {
-            busy = true
-            try { block(); message = "تمت العملية بنجاح" }
-            catch (e: Exception) { message = e.message ?: "حدث خطأ" }
-            finally { busy = false }
+    suspend fun ensureSession() {
+        if (token.isBlank()) throw Exception("سجل الدخول أولًا")
+        try { Api.action(token, JSONObject().put("action", "list_plans")) }
+        catch (e: Exception) {
+            if (refreshToken.isBlank()) throw e
+            val s = Api.refresh(refreshToken); token=s.access; refreshToken=s.refresh
+            prefs.edit().putString("access", token).putString("refresh", refreshToken).apply()
+            Api.action(token, JSONObject().put("action", "list_plans"))
         }
     }
-    fun refreshUsers() = runTask {
-        val result = Api.action(token, JSONObject().put("action", "list_users"))
-        val arr = result.optJSONArray("users") ?: JSONArray()
-        users = (0 until arr.length()).map { arr.getJSONObject(it) }
-        if (selectedUser.isBlank() && users.isNotEmpty()) selectedUser = users.first().optString("id")
-    }
-    fun refreshPlans() = runTask {
-        val result = Api.action(token, JSONObject().put("action", "list_plans"))
-        val arr = result.optJSONArray("plans") ?: JSONArray()
-        plans = (0 until arr.length()).map { arr.getJSONObject(it) }
-        if (plans.isNotEmpty() && plans.none { it.optString("code") == selectedPlan }) selectedPlan = plans.first().optString("code")
+    fun task(block: suspend () -> Unit) { scope.launch { busy=true; try { block(); message="تمت العملية بنجاح" } catch(e:Exception) { message=e.message ?: "حدث خطأ" } finally { busy=false } } }
+    fun loadUsers() = task { ensureSession(); val a=Api.action(token, JSONObject().put("action","list_users")).optJSONArray("users") ?: JSONArray(); users=(0 until a.length()).map{a.getJSONObject(it)} }
+    fun loadPlans() = task { ensureSession(); val a=Api.action(token, JSONObject().put("action","list_plans")).optJSONArray("plans") ?: JSONArray(); plans=(0 until a.length()).map{a.getJSONObject(it)}; if(selectedPlan.isBlank() && plans.isNotEmpty()) selectedPlan=plans.first().optString("code") }
+
+    LaunchedEffect(Unit) {
+        if (token.isNotBlank()) task { ensureSession(); val u=Api.action(token, JSONObject().put("action","list_users")).optJSONArray("users")?:JSONArray(); users=(0 until u.length()).map{u.getJSONObject(it)}; val p=Api.action(token, JSONObject().put("action","list_plans")).optJSONArray("plans")?:JSONArray(); plans=(0 until p.length()).map{p.getJSONObject(it)} }
     }
 
-    Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
-        Column(Modifier.fillMaxSize().padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Text("تاجر بلس إدارة", style = MaterialTheme.typography.headlineMedium)
-            Text("إدارة المستخدمين والاشتراكات والرسائل والتحديثات", style = MaterialTheme.typography.bodyMedium)
+    Surface(Modifier.fillMaxSize()) {
+        Column(Modifier.fillMaxSize().padding(16.dp), verticalArrangement=Arrangement.spacedBy(9.dp)) {
+            Text("تاجر بلس إدارة", style=MaterialTheme.typography.headlineMedium)
             if (token.isBlank()) {
-                OutlinedTextField(email, { email = it }, Modifier.fillMaxWidth(), label = { Text("البريد الإلكتروني") }, singleLine = true)
-                OutlinedTextField(password, { password = it }, Modifier.fillMaxWidth(), label = { Text("كلمة المرور") }, visualTransformation = PasswordVisualTransformation(), singleLine = true)
-                Button(onClick = { runTask { token = Api.login(email.trim(), password); Api.action(token, JSONObject().put("action", "list_users")); val p = Api.action(token, JSONObject().put("action", "list_plans")); val a = p.optJSONArray("plans") ?: JSONArray(); plans = (0 until a.length()).map { a.getJSONObject(it) }; val u = Api.action(token, JSONObject().put("action", "list_users")).optJSONArray("users") ?: JSONArray(); users = (0 until u.length()).map { u.getJSONObject(it) }; if (users.isNotEmpty()) selectedUser = users.first().optString("id") } }, enabled = !busy, modifier = Modifier.fillMaxWidth()) { Text(if (busy) "جارٍ التحقق..." else "تسجيل الدخول") }
+                OutlinedTextField(email,{email=it},Modifier.fillMaxWidth(),label={Text("بريد المدير")},singleLine=true)
+                OutlinedTextField(password,{password=it},Modifier.fillMaxWidth(),label={Text("كلمة المرور")},visualTransformation=PasswordVisualTransformation(),singleLine=true)
+                Button(onClick={task { val s=Api.login(email.trim(),password); token=s.access; refreshToken=s.refresh; prefs.edit().putString("access",token).putString("refresh",refreshToken).apply(); ensureSession(); val u=Api.action(token,JSONObject().put("action","list_users")).optJSONArray("users")?:JSONArray(); users=(0 until u.length()).map{u.getJSONObject(it)}; val p=Api.action(token,JSONObject().put("action","list_plans")).optJSONArray("plans")?:JSONArray(); plans=(0 until p.length()).map{p.getJSONObject(it)} }},Modifier.fillMaxWidth(),enabled=!busy){Text("تسجيل الدخول")}
             } else {
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    listOf("users" to "المستخدمون", "plans" to "الباقات", "messages" to "الرسائل", "releases" to "التحديثات").forEach { (key, label) ->
-                        FilterChip(selected = tab == key, onClick = { tab = key }, label = { Text(label) })
-                    }
-                }
-                when (tab) {
+                Row(horizontalArrangement=Arrangement.spacedBy(5.dp)) { listOf("users" to "المستخدمون","plans" to "الباقات","messages" to "الرسائل","releases" to "التحديثات").forEach{(k,v)-> FilterChip(tab==k,{tab=k},label={Text(v)})} }
+                when(tab){
                     "users" -> {
-                        Button(onClick = { refreshUsers() }, enabled = !busy) { Text("تحديث المستخدمين") }
-                        Text("عدد المستخدمين المعروضين: ${users.size}")
-                        LazyColumn(Modifier.weight(1f)) {
-                            items(users) { u ->
-                                val id = u.optString("id")
-                                Card(onClick = { selectedUser = id }, modifier = Modifier.fillMaxWidth().padding(vertical = 3.dp)) {
-                                    Column(Modifier.padding(10.dp)) { Text(u.optString("email", "بدون بريد")); Text(if (selectedUser == id) "محدد" else "اضغط للاختيار", style = MaterialTheme.typography.bodySmall) }
-                                }
-                            }
-                        }
-                        Text("تفعيل اشتراك للمستخدم المحدد")
-                        if (plans.isNotEmpty()) {
-                            var expanded by remember { mutableStateOf(false) }
-                            ExposedDropdownMenuBox(expanded = expanded, onExpandedChange = { expanded = !expanded }) {
-                                OutlinedTextField(selectedPlan, {}, Modifier.menuAnchor().fillMaxWidth(), readOnly = true, label = { Text("الباقة") })
-                                ExposedDropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
-                                    plans.forEach { p -> DropdownMenuItem(text = { Text("${p.optString("name_ar")} (${p.optString("code")})") }, onClick = { selectedPlan = p.optString("code"); expanded = false }) }
-                                }
-                            }
-                        }
-                        Button(onClick = { runTask { if (selectedUser.isBlank()) throw Exception("اختر مستخدمًا"); Api.action(token, JSONObject().put("action", "activate").put("user_id", selectedUser).put("plan_code", selectedPlan).put("note", "من تطبيق الإدارة")) } }, enabled = !busy && selectedUser.isNotBlank()) { Text("تفعيل الاشتراك") }
+                        OutlinedTextField(search,{search=it},Modifier.fillMaxWidth(),label={Text("بحث بالبريد الإلكتروني")},singleLine=true)
+                        Button(onClick={loadUsers},enabled=!busy){Text("تحديث المستخدمين (${users.size})")}
+                        LazyColumn(Modifier.weight(1f)) { items(users.filter{it.optString("email").contains(search,true)}) { u -> Text("${u.optString("email")}\n${u.optString("id")}",Modifier.fillMaxWidth().padding(8.dp)); HorizontalDivider() } }
+                        OutlinedTextField(targetEmail,{targetEmail=it},Modifier.fillMaxWidth(),label={Text("بريد المستخدم المراد تفعيل اشتراكه")},singleLine=true)
+                        PlanPicker(plans,selectedPlan){selectedPlan=it}
+                        Button(onClick={task { ensureSession(); if(targetEmail.isBlank()) throw Exception("اكتب بريد المستخدم"); Api.action(token,JSONObject().put("action","activate").put("email",targetEmail.trim()).put("plan_code",selectedPlan).put("note","من تطبيق الإدارة")) }},enabled=!busy&&targetEmail.contains("@")&&selectedPlan.isNotBlank(),Modifier.fillMaxWidth()){Text("تفعيل الباقة بالبريد الإلكتروني")}
                     }
                     "plans" -> {
-                        Text("الباقات الحالية")
-                        LazyColumn(Modifier.weight(1f)) { items(plans) { p -> Text("${p.optString("name_ar")} • ${p.optString("duration_days")} يوم • ${p.optString("price")} جنيه") } }
-                        Button(onClick = { refreshPlans() }, enabled = !busy) { Text("تحديث الباقات") }
-                        Text("إضافة/تعديل باقة من لوحة الإدارة تتطلب بيانات الاسم والكود والسعر والمدة؛ هذه النسخة تعرض الباقات وتتيح التفعيل بها.", style = MaterialTheme.typography.bodySmall)
+                        Text("إضافة باقة أو تعديلها (استخدم نفس الكود لتعديل باقة موجودة)")
+                        OutlinedTextField(planCode,{planCode=it},Modifier.fillMaxWidth(),label={Text("كود ثابت مثل monthly_plus")})
+                        OutlinedTextField(planAr,{planAr=it},Modifier.fillMaxWidth(),label={Text("اسم الباقة بالعربي")})
+                        OutlinedTextField(planEn,{planEn=it},Modifier.fillMaxWidth(),label={Text("اسم الباقة بالإنجليزي")})
+                        OutlinedTextField(planPrice,{planPrice=it},Modifier.fillMaxWidth(),label={Text("السعر بالجنيه")})
+                        OutlinedTextField(planDays,{planDays=it},Modifier.fillMaxWidth(),label={Text("المدة بالأيام")})
+                        Button(onClick={task { ensureSession(); Api.action(token,JSONObject().put("action","upsert_plan").put("code",planCode.trim()).put("name_ar",planAr.trim()).put("name_en",planEn.trim()).put("price",planPrice.toDouble()).put("duration_days",planDays.toInt()).put("active",true)); val a=Api.action(token,JSONObject().put("action","list_plans")).optJSONArray("plans")?:JSONArray(); plans=(0 until a.length()).map{a.getJSONObject(it)} },enabled=!busy&&planCode.isNotBlank()&&planAr.isNotBlank()&&planEn.isNotBlank()){Text("حفظ الباقة")}
+                        LazyColumn(Modifier.weight(1f)){items(plans){p->Text("${p.optString("name_ar")} • ${p.optString("price")} ج • ${p.optString("duration_days")} يوم • ${p.optString("code")}",Modifier.fillMaxWidth().padding(8.dp));HorizontalDivider()}}
+                        Button(onClick={loadPlans},enabled=!busy){Text("تحديث الباقات")}
                     }
                     "messages" -> {
-                        OutlinedTextField(title, { title = it }, Modifier.fillMaxWidth(), label = { Text("عنوان الرسالة") })
-                        OutlinedTextField(body, { body = it }, Modifier.fillMaxWidth().heightIn(min = 110.dp), label = { Text("نص الرسالة") })
-                        Button(onClick = { runTask { Api.action(token, JSONObject().put("action", "send_message").put("title", title).put("body", body)); title = ""; body = "" } }, enabled = !busy && title.isNotBlank() && body.isNotBlank()) { Text("إرسال رسالة عامة") }
+                        OutlinedTextField(title,{title=it},Modifier.fillMaxWidth(),label={Text("عنوان الرسالة")})
+                        OutlinedTextField(body,{body=it},Modifier.fillMaxWidth().heightIn(min=100.dp),label={Text("نص الرسالة")})
+                        OutlinedTextField(recipient,{recipient=it},Modifier.fillMaxWidth(),label={Text("بريد المستلم (اتركه فارغًا للإرسال للجميع)")})
+                        Button(onClick={task { ensureSession(); val data=JSONObject().put("action","send_message").put("title",title).put("body",body); if(recipient.isNotBlank()) data.put("recipient_email",recipient.trim()); Api.action(token,data); title="";body="";recipient="" }},enabled=!busy&&title.isNotBlank()&&body.isNotBlank()){Text("إرسال الرسالة")}
                     }
                     "releases" -> {
-                        OutlinedTextField(versionCode, { versionCode = it }, Modifier.fillMaxWidth(), label = { Text("رقم الإصدار") })
-                        OutlinedTextField(versionName, { versionName = it }, Modifier.fillMaxWidth(), label = { Text("اسم الإصدار") })
-                        OutlinedTextField(apkUrl, { apkUrl = it }, Modifier.fillMaxWidth(), label = { Text("رابط APK مباشر يبدأ بـ https://") })
-                        Button(onClick = { runTask { Api.action(token, JSONObject().put("action", "publish_release").put("version_code", versionCode.toInt()).put("version_name", versionName).put("apk_url", apkUrl).put("release_notes", "تم النشر من تطبيق الإدارة").put("active", true)) } }, enabled = !busy && apkUrl.startsWith("https://")) { Text("نشر إصدار") }
-                        Text("ارفع APK إلى مكان موثوق أولًا، ثم ضع رابط التنزيل المباشر هنا.", style = MaterialTheme.typography.bodySmall)
+                        OutlinedTextField(versionCode,{versionCode=it},Modifier.fillMaxWidth(),label={Text("رقم الإصدار")})
+                        OutlinedTextField(versionName,{versionName=it},Modifier.fillMaxWidth(),label={Text("اسم الإصدار")})
+                        OutlinedTextField(apkUrl,{apkUrl=it},Modifier.fillMaxWidth(),label={Text("رابط APK مباشر https://")})
+                        Row { Checkbox(forceUpdate,{forceUpdate=it}); Text("تحديث إجباري",Modifier.padding(top=12.dp)) }
+                        Button(onClick={task { ensureSession(); Api.action(token,JSONObject().put("action","publish_release").put("version_code",versionCode.toInt()).put("version_name",versionName).put("apk_url",apkUrl).put("force_update",forceUpdate).put("active",true)) }},enabled=!busy&&apkUrl.startsWith("https://")){Text("نشر التحديث")}
                     }
                 }
-                OutlinedButton(onClick = { token = ""; password = ""; users = emptyList(); plans = emptyList() }, modifier = Modifier.fillMaxWidth()) { Text("تسجيل الخروج") }
+                OutlinedButton(onClick={token="";refreshToken="";prefs.edit().clear().apply();users=emptyList();plans=emptyList()},Modifier.fillMaxWidth()){Text("تسجيل الخروج")}
             }
-            if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
-            Text(message, color = MaterialTheme.colorScheme.primary)
+            if(busy) LinearProgressIndicator(Modifier.fillMaxWidth())
+            Text(message,color=MaterialTheme.colorScheme.primary)
         }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable private fun PlanPicker(plans: List<JSONObject>, selected: String, onSelect:(String)->Unit) {
+    var expanded by remember { mutableStateOf(false) }
+    ExposedDropdownMenuBox(expanded=expanded,onExpandedChange={expanded=!expanded}) {
+        OutlinedTextField(value=plans.firstOrNull{it.optString("code")==selected}?.optString("name_ar") ?: selected,onValueChange={},readOnly=true,modifier=Modifier.menuAnchor().fillMaxWidth(),label={Text("اختر الباقة")})
+        ExposedDropdownMenu(expanded=expanded,onDismissRequest={expanded=false}) { plans.filter{it.optBoolean("active",true)}.forEach{p->DropdownMenuItem(text={Text("${p.optString("name_ar")} • ${p.optString("duration_days")} يوم • ${p.optString("price")} ج")},onClick={onSelect(p.optString("code"));expanded=false})} }
     }
 }
