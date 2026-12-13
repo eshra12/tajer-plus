@@ -108,7 +108,7 @@ private fun AdminApp(context: Context) {
                         LazyColumn(Modifier.weight(1f)) { items(users.filter{it.optString("email").contains(search,true)}) { u -> Text("${u.optString("email")}\n${u.optString("id")}",Modifier.fillMaxWidth().padding(8.dp)); HorizontalDivider() } }
                         OutlinedTextField(targetEmail,{targetEmail=it},Modifier.fillMaxWidth(),label={Text("بريد المستخدم المراد تفعيل اشتراكه")},singleLine=true)
                         PlanPicker(plans,selectedPlan){selectedPlan=it}
-                        Button(onClick={task { ensureSession(); if(targetEmail.isBlank()) throw Exception("اكتب بريد المستخدم"); Api.action(token,JSONObject().put("action","activate").put("email",targetEmail.trim()).put("plan_code",selectedPlan).put("note","من تطبيق الإدارة")) }},enabled=!busy&&targetEmail.contains("@")&&selectedPlan.isNotBlank(),Modifier.fillMaxWidth()){Text("تفعيل الباقة بالبريد الإلكتروني")}
+                        Button(onClick={task { ensureSession(); if(targetEmail.isBlank()) throw Exception("اكتب بريد المستخدم"); Api.action(token,JSONObject().put("action","activate").put("email",targetEmail.trim()).put("plan_code",selectedPlan).put("note","من تطبيق الإدارة")) }},modifier=Modifier.fillMaxWidth(),enabled=!busy&&targetEmail.contains("@")&&selectedPlan.isNotBlank()){Text("تفعيل الباقة بالبريد الإلكتروني")}
                     }
                     "plans" -> {
                         Text("إضافة باقة أو تعديلها (استخدم نفس الكود لتعديل باقة موجودة)")
