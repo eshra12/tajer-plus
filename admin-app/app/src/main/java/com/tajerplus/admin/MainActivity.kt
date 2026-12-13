@@ -104,7 +104,7 @@ private fun AdminApp(context: Context) {
                 when(tab){
                     "users" -> {
                         OutlinedTextField(search,{search=it},Modifier.fillMaxWidth(),label={Text("بحث بالبريد الإلكتروني")},singleLine=true)
-                        Button(onClick={loadUsers},enabled=!busy){Text("تحديث المستخدمين (${users.size})")}
+                        Button(onClick={loadUsers()},enabled=!busy){Text("تحديث المستخدمين (${users.size})")}
                         LazyColumn(Modifier.weight(1f)) { items(users.filter{it.optString("email").contains(search,true)}) { u -> Text("${u.optString("email")}\n${u.optString("id")}",Modifier.fillMaxWidth().padding(8.dp)); HorizontalDivider() } }
                         OutlinedTextField(targetEmail,{targetEmail=it},Modifier.fillMaxWidth(),label={Text("بريد المستخدم المراد تفعيل اشتراكه")},singleLine=true)
                         PlanPicker(plans,selectedPlan){selectedPlan=it}
@@ -117,9 +117,9 @@ private fun AdminApp(context: Context) {
                         OutlinedTextField(planEn,{planEn=it},Modifier.fillMaxWidth(),label={Text("اسم الباقة بالإنجليزي")})
                         OutlinedTextField(planPrice,{planPrice=it},Modifier.fillMaxWidth(),label={Text("السعر بالجنيه")})
                         OutlinedTextField(planDays,{planDays=it},Modifier.fillMaxWidth(),label={Text("المدة بالأيام")})
-                        Button(onClick={task { ensureSession(); Api.action(token,JSONObject().put("action","upsert_plan").put("code",planCode.trim()).put("name_ar",planAr.trim()).put("name_en",planEn.trim()).put("price",planPrice.toDouble()).put("duration_days",planDays.toInt()).put("active",true)); val a=Api.action(token,JSONObject().put("action","list_plans")).optJSONArray("plans")?:JSONArray(); plans=(0 until a.length()).map{a.getJSONObject(it)} },enabled=!busy&&planCode.isNotBlank()&&planAr.isNotBlank()&&planEn.isNotBlank()){Text("حفظ الباقة")}
+                        Button(onClick={task { ensureSession(); Api.action(token,JSONObject().put("action","upsert_plan").put("code",planCode.trim()).put("name_ar",planAr.trim()).put("name_en",planEn.trim()).put("price",planPrice.toDouble()).put("duration_days",planDays.toInt()).put("active",true)); val a=Api.action(token,JSONObject().put("action","list_plans")).optJSONArray("plans")?:JSONArray(); plans=(0 until a.length()).map{a.getJSONObject(it)} }},enabled=!busy&&planCode.isNotBlank()&&planAr.isNotBlank()&&planEn.isNotBlank()){Text("حفظ الباقة")}
                         LazyColumn(Modifier.weight(1f)){items(plans){p->Text("${p.optString("name_ar")} • ${p.optString("price")} ج • ${p.optString("duration_days")} يوم • ${p.optString("code")}",Modifier.fillMaxWidth().padding(8.dp));HorizontalDivider()}}
-                        Button(onClick={loadPlans},enabled=!busy){Text("تحديث الباقات")}
+                        Button(onClick={loadPlans()},enabled=!busy){Text("تحديث الباقات")}
                     }
                     "messages" -> {
                         OutlinedTextField(title,{title=it},Modifier.fillMaxWidth(),label={Text("عنوان الرسالة")})
